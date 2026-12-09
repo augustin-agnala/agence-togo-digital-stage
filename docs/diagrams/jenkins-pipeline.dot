@@ -1,0 +1,43 @@
+// Pipeline Jenkins de mise à jour d'une plateforme, avec sauvegarde préalable,
+// retour arrière automatique et alerte SMS. Reconstruit à partir des livrables du stage.
+digraph jenkins {
+  graph [rankdir=TB, bgcolor="white", fontname="Inter", fontsize=13, nodesep=0.5, ranksep=0.45,
+         splines=spline, compound=true, pad=0.3,
+         label="Pipeline de déploiement : on sauvegarde d'abord, on vérifie à la fin, on revient en arrière seul en cas d'échec",
+         labelloc=t, fontcolor="#334155"];
+  node  [shape=box, style="rounded,filled", fontname="Inter", fontsize=12, color="#334155",
+         fillcolor="#F1F5F9", penwidth=1.1, margin="0.16,0.08", width=3.4];
+  edge  [color="#475569", penwidth=1.2, arrowsize=0.7, fontname="Inter", fontsize=10, fontcolor="#334155"];
+
+  git     [label="Dépôt Git\n(push sur la branche suivie)", fillcolor="#E0F2FE"];
+  cron    [label="Planification Jenkins\n(sauvegardes, certificats)", fillcolor="#E0F2FE"];
+
+  subgraph cluster_pipe {
+    label="Job Jenkins (un dossier par plateforme, droits par rôle)"; labelloc=b; fontsize=12; fontcolor="#334155";
+    color="#94A3B8"; penwidth=1; style="rounded"; margin=16;
+    s1 [label="1. Préparer le répertoire de sauvegarde\n(horodaté)"];
+    s2 [label="2. Sauvegarder les données existantes\n(fichiers + base)", fillcolor="#FEF3C7"];
+    s3 [label="3. Mettre à jour le code"];
+    s4 [label="4. Supprimer les fichiers obsolètes"];
+    s5 [label="5. Redémarrer le service", fillcolor="#DCFCE7"];
+    s6 [label="6. Vérifier l'accessibilité\n(HTTP 200 avant délai)", fillcolor="#DCFCE7"];
+    ok [label="Succès : nouvelle version en ligne", fillcolor="#DCFCE7"];
+  }
+
+
+  subgraph cluster_fail {
+    label="Si une étape échoue : post { failure }"; labelloc=t; fontsize=12; fontcolor="#B91C1C";
+    color="#94A3B8"; penwidth=1; style="rounded,dashed"; margin=16;
+    rb  [label="Restauration automatique\n(données et code de l'étape 2)", fillcolor="#FEF3C7", width=2.8];
+    chk [label="Nouvelle vérification\nd'accessibilité", width=2.8];
+    sms [label="Alerte SMS à l'équipe\n(API d'une passerelle SMS)", fillcolor="#E0F2FE", width=2.8];
+  }
+
+  git  -> s1 [label=" webhook"];
+  cron -> s1;
+  s1 -> s2 -> s3 -> s4 -> s5 -> s6;
+  s6 -> ok [label=" réponse attendue"];
+  s4 -> rb [ltail=cluster_pipe, style=dashed, color="#B91C1C", constraint=false];
+  s2 -> rb [style=invis];
+  rb -> chk -> sms;
+}

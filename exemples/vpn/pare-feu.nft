@@ -1,0 +1,31 @@
+#!/usr/sbin/nft -f
+# EXEMPLE RECONSTRUIT : règles nftables de la passerelle centrale (adresses fictives).
+# Pendant le stage, les mêmes règles étaient posées avec UFW ; elles sont
+# écrites ici en nftables pour être lisibles d'un seul bloc.
+
+flush ruleset
+
+define PAIRS_VPN = { 198.51.100.20, 192.0.2.30 }
+define SERVEUR_LOCAL = 10.10.0.10
+define SERVEURS_DISTANTS = { 10.20.0.10, 10.30.0.10 }
+
+table inet filtre {
+    chain entree {
+        type filter hook input priority 0; policy drop;
+        ct state established,related accept
+        iif "lo" accept
+        # IKE et NAT-T, uniquement depuis les passerelles pairs
+        ip saddr $PAIRS_VPN udp dport { 500, 4500 } accept
+        ip saddr $PAIRS_VPN ip protocol esp accept
+        # Administration depuis le LAN seulement
+        ip saddr 10.10.0.0/24 tcp dport 22 accept
+    }
+
+    chain transit {
+        type filter hook forward priority 0; policy drop;
+        ct state established,related accept
+        # Seuls les flux serveur à serveur décapsulés d'IPsec traversent
+        meta ipsec exists ip saddr $SERVEURS_DISTANTS ip daddr $SERVEUR_LOCAL accept
+        rt ipsec exists ip saddr $SERVEUR_LOCAL ip daddr $SERVEURS_DISTANTS accept
+    }
+}

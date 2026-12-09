@@ -1,0 +1,128 @@
+// EXEMPLE RECONSTRUIT : pipeline déclaratif générique, inspiré de ceux écrits pendant le stage.
+// Plateforme, chemins, hôte et API SMS fictifs. Les secrets viennent du magasin
+// d'identifiants de Jenkins (credentials), jamais du dépôt.
+//
+// Déroulé : sauvegarde horodatée -> mise à jour -> nettoyage -> redémarrage
+// -> vérification HTTP. Au moindre échec : restauration de la sauvegarde,
+// nouvelle vérification, puis alerte SMS.
+
+pipeline {
+    agent { label 'deploy' }
+
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 30, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+    }
+
+    triggers {
+        // Déclenché par le webhook du dépôt ; sauvegarde de sécurité chaque nuit.
+        githubPush()
+        cron('H 2 * * *')
+    }
+
+    environment {
+        APP_NAME    = 'portail-exemple'
+        APP_DIR     = '/srv/portail-exemple'
+        DATA_DIR    = '/srv/portail-exemple/data'
+        BACKUP_ROOT = '/srv/sauvegardes/portail-exemple'
+        HEALTH_URL  = 'https://portail.example/health'
+        SERVICE     = 'portail-exemple.service'
+        KEEP_DAYS   = '14'
+    }
+
+    stages {
+        stage('Préparer la sauvegarde') {
+            steps {
+                script {
+                    env.BACKUP_DIR = "${env.BACKUP_ROOT}/${new Date().format('yyyyMMdd-HHmmss')}"
+                }
+                sh 'mkdir -p "$BACKUP_DIR"'
+            }
+        }
+
+        stage('Sauvegarder l\'existant') {
+            steps {
+                sh '''
+                    set -eu
+                    tar -C "$APP_DIR" --exclude=./data -czf "$BACKUP_DIR/code.tar.gz" .
+                    tar -C "$DATA_DIR" -czf "$BACKUP_DIR/data.tar.gz" .
+                    git -C "$APP_DIR" rev-parse HEAD > "$BACKUP_DIR/commit.txt"
+                    sha256sum "$BACKUP_DIR"/*.tar.gz > "$BACKUP_DIR/SHA256SUMS"
+                '''
+            }
+        }
+
+        stage('Mettre à jour le code') {
+            when { not { triggeredBy 'TimerTrigger' } }
+            steps {
+                sh '''
+                    set -eu
+                    git -C "$APP_DIR" fetch --prune origin
+                    git -C "$APP_DIR" reset --hard "origin/main"
+                '''
+            }
+        }
+
+        stage('Supprimer les fichiers obsolètes') {
+            when { not { triggeredBy 'TimerTrigger' } }
+            steps {
+                sh 'git -C "$APP_DIR" clean -fd -e data/'
+            }
+        }
+
+        stage('Redémarrer le service') {
+            when { not { triggeredBy 'TimerTrigger' } }
+            steps {
+                sh 'sudo systemctl restart "$SERVICE"'
+            }
+        }
+
+        stage('Vérifier l\'accessibilité') {
+            steps {
+                sh '''
+                    set -eu
+                    for i in $(seq 1 12); do
+                        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL" || true)
+                        [ "$code" = "200" ] && exit 0
+                        sleep 5
+                    done
+                    echo "Service injoignable après 60 s (dernier code HTTP : $code)" >&2
+                    exit 1
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            // Rotation : on ne garde que les sauvegardes récentes.
+            sh 'find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -mtime +"$KEEP_DAYS" -exec rm -rf {} +'
+        }
+        failure {
+            script {
+                if (env.BACKUP_DIR && fileExists("${env.BACKUP_DIR}/SHA256SUMS")) {
+                    sh '''
+                        set -eu
+                        sha256sum -c "$BACKUP_DIR/SHA256SUMS"
+                        git -C "$APP_DIR" reset --hard "$(cat "$BACKUP_DIR/commit.txt")"
+                        tar -C "$DATA_DIR" -xzf "$BACKUP_DIR/data.tar.gz"
+                        sudo systemctl restart "$SERVICE"
+                        sleep 10
+                        curl -fsS --max-time 5 -o /dev/null "$HEALTH_URL" && echo "Retour arrière réussi"
+                    '''
+                }
+            }
+            withCredentials([string(credentialsId: 'sms-gateway-api-key', variable: 'SMS_KEY'),
+                             string(credentialsId: 'sms-astreinte-numero', variable: 'SMS_TO')]) {
+                sh '''
+                    curl -fsS --max-time 10 -X POST "https://sms.example/api/v1/messages" \
+                         -H "Authorization: Bearer $SMS_KEY" \
+                         --data-urlencode "to=$SMS_TO" \
+                         --data-urlencode "text=[$APP_NAME] échec du job $BUILD_NUMBER, retour arrière lancé : $BUILD_URL" \
+                    || echo "Envoi du SMS impossible" >&2
+                '''
+            }
+        }
+    }
+}

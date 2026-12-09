@@ -1,0 +1,19 @@
+# EXEMPLE RECONSTRUIT : ajout d'un utilisateur fictif et de son groupe.
+# ldapadd -x -D "cn=admin,dc=agence,dc=example" -W -f utilisateur-exemple.ldif
+dn: uid=jdupont,ou=people,dc=agence,dc=example
+objectClass: inetOrgPerson
+objectClass: posixAccount
+objectClass: ldapPublicKey
+uid: jdupont
+cn: Jeanne Dupont
+sn: Dupont
+uidNumber: 10001
+gidNumber: 10001
+homeDirectory: /home/jdupont
+loginShell: /bin/bash
+sshPublicKey: <cle-publique-ssh-ed25519-de-l-utilisateur>
+
+dn: cn=infrastructure,ou=groups,dc=agence,dc=example
+changetype: modify
+add: member
+member: uid=jdupont,ou=people,dc=agence,dc=example

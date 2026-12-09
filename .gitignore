@@ -1,0 +1,11 @@
+# Rendus temporaires
+*.png.tmp
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets : jamais versionnés
+*.pem
+*.key
+ipsec.secrets
+.env
